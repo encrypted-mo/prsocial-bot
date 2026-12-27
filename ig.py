@@ -135,23 +135,29 @@ class Account:
     def login(self, force_fresh: bool = False) -> dict:
         """Log in (reusing the saved session when possible). Returns new settings to persist."""
         with self.lock:
-            settings = None if force_fresh else self._settings
-            cl = _make_client(settings, self.proxy)
-            self._handlers(cl)
+            saved = None if force_fresh else self._settings
             try:
-                if settings:
+                cl = _make_client(None, self.proxy)
+                current = cl.device_settings.get("app_version")
+                usable = bool(saved) and (saved.get("device_settings") or {}).get("app_version") == current
+                if usable:
+                    cl.set_settings(saved)
+                elif saved and saved.get("uuids"):
+                    cl.set_uuids(saved["uuids"])      # old app version: keep only the device IDs
+                self._handlers(cl)
+
+                if usable:
                     try:
                         cl.login(self.username, self.password)
-                        cl.get_timeline_feed()          # proves the session works
+                        cl.get_timeline_feed()        # proves the session works
                     except Exception as e:  # noqa: BLE001
-                        if classify(e).kind in ("login_required", "other"):
-                            old = cl.get_settings()
-                            cl = _make_client(None, self.proxy)
-                            cl.set_uuids(old.get("uuids") or {})   # keep the same device
-                            self._handlers(cl)
-                            self._fresh_login(cl)
-                        else:
+                        if classify(e).kind != "login_required":
                             raise
+                        old = cl.get_settings()
+                        cl = _make_client(None, self.proxy)
+                        cl.set_uuids(old.get("uuids") or {})
+                        self._handlers(cl)
+                        self._fresh_login(cl)
                 else:
                     self._fresh_login(cl)
             except IGError:
