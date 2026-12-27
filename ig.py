@@ -163,6 +163,7 @@ class Account:
             except IGError:
                 raise
             except Exception as e:  # noqa: BLE001
+                log.exception("login failed for %s", self.username)
                 raise classify(e) from e
             self.cl = cl
             self.user_id = str(cl.user_id) if cl.user_id else None
