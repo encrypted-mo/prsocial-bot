@@ -78,8 +78,8 @@ def target_from_url(url: str) -> tuple[str, str]:
 
 
 def _http_timeouts(cl, seconds: float = 45):
-    """instagrapi's requests sessions have no network timeout (its request_timeout is a sleep);
-    a dead connection would block the worker thread forever. Give every HTTP call a timeout."""
+    """instagrapi's requests sessions have no network timeout (its request_timeout is a sleep); a dead connection
+    would block the worker thread forever. Give every HTTP call a timeout."""
     for name in ("private", "public", "graphql"):
         sess = getattr(cl, name, None)
         if sess is None or getattr(sess, "_prs_timeout", False):
@@ -98,17 +98,13 @@ def _make_client(settings: dict | None, proxy: str | None):
     if Client is None:
         raise IGError("other", "instagrapi not installed")
     cl = Client()
-    cl.delay_range = [2, 5]
+    cl.delay_range = [2, 5]          # human-like pause before each private-API request
     cl.request_timeout = 20
     _http_timeouts(cl)
     if proxy:
         cl.set_proxy(proxy)
     if settings:
         cl.set_settings(settings)
-
-    # Use the Android user agent suggested for this login test.
-    cl.set_user_agent("Instagram 302.0.0.21.111 Android")
-
     return cl
 
 
@@ -146,12 +142,12 @@ class Account:
                 if settings:
                     try:
                         cl.login(self.username, self.password)
-                        cl.get_timeline_feed()
+                        cl.get_timeline_feed()          # proves the session works
                     except Exception as e:  # noqa: BLE001
                         if classify(e).kind in ("login_required", "other"):
                             old = cl.get_settings()
                             cl = _make_client(None, self.proxy)
-                            cl.set_uuids(old.get("uuids") or {})
+                            cl.set_uuids(old.get("uuids") or {})   # keep the same device
                             self._handlers(cl)
                             self._fresh_login(cl)
                         else:
