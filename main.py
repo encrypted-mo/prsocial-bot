@@ -145,9 +145,17 @@ async def run():
     # It uses a copied session and never saves the diagnostic client's settings.
     diag_login_lock = asyncio.Lock()
     diag_login_used = False
+    diag_login_report = None
+
+    async def diag_login_result(r):
+        if not diag_ok(r):
+            return web.Response(status=404)
+        if diag_login_report is None:
+            return web.json_response({"state": "no_report_available"}, status=404)
+        return web.json_response(diag_login_report)
 
     async def diag_login(r):
-        nonlocal diag_login_used
+        nonlocal diag_login_used, diag_login_report
 
         if not diag_ok(r):
             return web.Response(status=404)
@@ -215,6 +223,7 @@ async def run():
                     diagnose, client, username, password
                 )
 
+                diag_login_report = report
                 report["environment"] = {
                     "instagrapi": version("instagrapi"),
                     "python": platform.python_version(),
@@ -231,14 +240,12 @@ async def run():
                     "Instagram diagnostic setup failed: %s",
                     type(e).__name__,
                 )
-                return web.json_response(
-                    {
-                        "outcome": "diagnostic_error",
-                        "exception_type": type(e).__name__,
-                        "production_session_modified": False,
-                    },
-                    status=500,
-                )
+                diag_login_report = {
+                    "outcome": "diagnostic_error",
+                    "exception_type": type(e).__name__,
+                    "production_session_modified": False,
+                }
+                return web.json_response(diag_login_report, status=500)
 
     async def diag_kick(r):
         """Wake the worker loop now (it still obeys every pacing rule)."""
@@ -249,6 +256,7 @@ async def run():
         return web.json_response({"ok": True})
 
     web_app.router.add_get("/diag", diag)
+    web_app.router.add_get("/diag/login/result", diag_login_result)
     web_app.router.add_post("/diag/login", diag_login)
     web_app.router.add_post("/diag/kick", diag_kick)
     web_app.router.add_get("/health", health)
