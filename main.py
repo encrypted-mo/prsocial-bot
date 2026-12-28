@@ -18,6 +18,7 @@ from telegram.request import HTTPXRequest
 
 import bot
 import config
+import ig
 from core import Core
 from store import Store
 from webapp import MiniApp
@@ -40,10 +41,9 @@ _rh = _Ring()
 _rh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
 logging.getLogger().addHandler(_rh)
 for noisy in ("httpx", "instagrapi", "private_request", "public_request", "urllib3"):
-    logging.getLogger(noisy).setLevel(logging.WARNING)   # httpx logs URLs containing the bot token / api key
+    logging.getLogger(noisy).setLevel(logging.WARNING)
 log = logging.getLogger("main")
 WEBHOOK_PATH = "/telegram"
-# sha256 of the owner's diagnostic token (token itself is kept off the repo). Override with env DIAG_TOKEN_SHA256.
 DIAG_SHA256 = "fd5fbdb12214b7d0bfff0baeb64176e625c8b88662668493ed0749fb52010d86"
 LOGO = Path(__file__).parent / "static" / "logo.jpg"
 
@@ -112,8 +112,7 @@ async def run():
         return bool(tok) and hmac.compare_digest(hashlib.sha256(tok.encode()).hexdigest(), diag_hash)
 
     async def diag(r):
-        """Owner diagnostic (token-protected, read-only, no secrets): worker loop heartbeat, status, per-account
-        PR.SOCIAL state and the last log lines."""
+        """Owner diagnostic (token-protected, read-only, no secrets)."""
         if not diag_ok(r):
             return web.Response(status=404)
         wt = state_tasks.get("worker")
@@ -142,6 +141,105 @@ async def run():
             "services": [{k: x.get(k) for k in ("service_id", "action", "available")} for x in core.services],
             "events": core.events[:20], "log": list(LOG_RING)[-max(1, min(n, 400)):]})
 
+    # One-shot owner-only Instagram login diagnostic.
+    # It uses a copied session and never saves the diagnostic client's settings.
+    diag_login_lock = asyncio.Lock()
+    diag_login_used = False
+
+    async def diag_login(r):
+        nonlocal diag_login_used
+
+        if not diag_ok(r):
+            return web.Response(status=404)
+
+        username = (r.query.get("username") or "").strip().lstrip("@").lower()
+
+        if not username or username not in core.state["accounts"]:
+            return web.json_response({"error": "unknown_account"}, status=400)
+
+        if diag_login_used:
+            return web.json_response({"error": "diagnostic_already_run"}, status=409)
+
+        if diag_login_lock.locked():
+            return web.json_response({"error": "diagnostic_in_progress"}, status=409)
+
+        async with diag_login_lock:
+            if diag_login_used:
+                return web.json_response({"error": "diagnostic_already_run"}, status=409)
+
+            account = core.state["accounts"][username]
+
+            try:
+                import copy
+                import platform
+                import secure
+                from importlib.metadata import version
+                from insta_login_diagnostic import (
+                    diagnose,
+                    manual_checkpoint,
+                    bound_requests,
+                )
+
+                password = secure.dec(account.get("pw_enc")) or ""
+                settings = secure.dec_json(account.get("session_enc"))
+                if not isinstance(settings, dict):
+                    settings = {}
+
+                if not password:
+                    return web.json_response(
+                        {"error": "stored_password_unavailable"}, status=409
+                    )
+
+                proxy = core.proxy_for(account)
+
+                # Separate client: never reuse or mutate core.ig.
+                client = ig._make_client(copy.deepcopy(settings), proxy)
+
+                client.challenge_code_handler = manual_checkpoint
+                client.change_password_handler = manual_checkpoint
+
+                for session in (client.private, client.public):
+                    bound_requests(
+                        session,
+                        total_timeout=30 if (
+                            session is client.private
+                            and getattr(client, "private_transport", None) == "utls"
+                        ) else None,
+                    )
+
+                # Mark used before the network attempt. No repeat login attempts
+                # through this endpoint during this process.
+                diag_login_used = True
+
+                report = await asyncio.to_thread(
+                    diagnose, client, username, password
+                )
+
+                report["environment"] = {
+                    "instagrapi": version("instagrapi"),
+                    "python": platform.python_version(),
+                    "settings_loaded": bool(settings),
+                    "proxy_configured": bool(proxy),
+                    "production_session_modified": False,
+                }
+
+                return web.json_response(report)
+
+            except Exception as e:  # noqa: BLE001
+                diag_login_used = True
+                log.warning(
+                    "Instagram diagnostic setup failed: %s",
+                    type(e).__name__,
+                )
+                return web.json_response(
+                    {
+                        "outcome": "diagnostic_error",
+                        "exception_type": type(e).__name__,
+                        "production_session_modified": False,
+                    },
+                    status=500,
+                )
+
     async def diag_kick(r):
         """Wake the worker loop now (it still obeys every pacing rule)."""
         if not diag_ok(r):
@@ -151,6 +249,7 @@ async def run():
         return web.json_response({"ok": True})
 
     web_app.router.add_get("/diag", diag)
+    web_app.router.add_post("/diag/login", diag_login)
     web_app.router.add_post("/diag/kick", diag_kick)
     web_app.router.add_get("/health", health)
     web_app.router.add_get("/", health)
