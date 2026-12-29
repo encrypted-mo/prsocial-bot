@@ -20,6 +20,10 @@ except Exception:  # pragma: no cover - lets tests import without instagrapi
     Client = None
     E = None
 
+# Saved sessions without this marker were made before the login fix and are discarded once.
+SESSION_MARK = "prs_login_v"
+SESSION_VERSION = 3
+
 
 class IGError(Exception):
     """kind: auth (bad login), challenge, feedback (action blocked), throttled, target (broken link),
@@ -60,6 +64,8 @@ def classify(exc: Exception) -> IGError:
     if name in ("ClientConnectionError", "ConnectionError", "ProxyAddressIsBlocked", "ClientRequestTimeout",
                 "ReadTimeout", "ConnectTimeout"):
         return IGError("network", text)
+    if name == "ClientNeedsUpgradeError":
+        return IGError("other", "Instagram rejected the login (needs_upgrade): " + text)
     return IGError("other", f"{name}: {text}")
 
 
@@ -136,24 +142,26 @@ class Account:
     def login(self, force_fresh: bool = False) -> dict:
         """Log in (reusing the saved session when possible). Returns new settings to persist."""
         with self.lock:
-            settings = None if force_fresh else self._settings
+            saved = self._settings
+            if force_fresh or not saved or saved.get(SESSION_MARK) != SESSION_VERSION:
+                settings = None
+            else:
+                settings = saved
             cl = _make_client(settings, self.proxy)
             self._handlers(cl)
 
             try:
-                # instagrapi.Client.login() already validates a restored session
-                # and handles expired-session reauthentication internally.
-                # Avoid a redundant timeline request and a second fresh login
-                # after generic errors. Preserve the original failure.
                 self._fresh_login(cl)
             except IGError:
                 raise
             except Exception as e:  # noqa: BLE001
+                log.exception("Instagram login failed")
                 raise classify(e) from e
 
             self.cl = cl
             self.user_id = str(cl.user_id) if cl.user_id else None
             self._settings = cl.get_settings()
+            self._settings[SESSION_MARK] = SESSION_VERSION
             return self._settings
 
     def _fresh_login(self, cl):
