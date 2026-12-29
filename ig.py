@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import io
 import logging
+import os
 import re
 import threading
 
@@ -165,6 +166,12 @@ class Account:
             return self._settings
 
     def _fresh_login(self, cl):
+        key = "IG_SESSIONID_" + self.username.upper().replace(".", "_")
+        sessionid = os.environ.get(key, "").strip()
+        if sessionid:
+            cl.login_by_sessionid(sessionid)
+            return
+
         try:
             cl.login(self.username, self.password)
         except Exception as e:  # noqa: BLE001
