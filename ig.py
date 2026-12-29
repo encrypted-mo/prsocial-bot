@@ -98,7 +98,7 @@ def _make_client(settings: dict | None, proxy: str | None):
     if Client is None:
         raise IGError("other", "instagrapi not installed")
     cl = Client()
-    cl.delay_range = [2, 5]          # human-like pause before each private-API request
+    cl.delay_range = [2, 5]
     cl.request_timeout = 20
     _http_timeouts(cl)
     if proxy:
@@ -128,7 +128,8 @@ class Account:
             return self.code_cb("challenge", where.lower()) or ""
 
         def change_password(username):
-            return ""     # never change the owner's password automatically
+            return ""
+
         cl.challenge_code_handler = challenge_code
         cl.change_password_handler = change_password
 
@@ -138,26 +139,18 @@ class Account:
             settings = None if force_fresh else self._settings
             cl = _make_client(settings, self.proxy)
             self._handlers(cl)
+
             try:
-                if settings:
-                    try:
-                        cl.login(self.username, self.password)
-                        cl.get_timeline_feed()          # proves the session works
-                    except Exception as e:  # noqa: BLE001
-                        if classify(e).kind in ("login_required", "other"):
-                            old = cl.get_settings()
-                            cl = _make_client(None, self.proxy)
-                            cl.set_uuids(old.get("uuids") or {})   # keep the same device
-                            self._handlers(cl)
-                            self._fresh_login(cl)
-                        else:
-                            raise
-                else:
-                    self._fresh_login(cl)
+                # instagrapi.Client.login() already validates a restored session
+                # and handles expired-session reauthentication internally.
+                # Avoid a redundant timeline request and a second fresh login
+                # after generic errors. Preserve the original failure.
+                self._fresh_login(cl)
             except IGError:
                 raise
             except Exception as e:  # noqa: BLE001
                 raise classify(e) from e
+
             self.cl = cl
             self.user_id = str(cl.user_id) if cl.user_id else None
             self._settings = cl.get_settings()
