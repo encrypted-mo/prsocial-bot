@@ -750,3 +750,32 @@ class Core:
             return out
         out.update(state="waiting", label="Awake · waiting for orders", detail="Looking for the next order")
         return out
+
+    # ---- session ID login ----------------------------------------------------------------------------
+    async def add_account_session(self, username: str, sessionid: str, proxy: str | None = None) -> bool:
+        username = username.strip().lstrip("@").lower()
+        a = self.state["accounts"].get(username) or {"username": username, "added_at": iso()}
+        if proxy:
+            a["proxy_enc"] = secure.enc(proxy.strip())
+        a["status"] = "logging_in"
+        a["last_error"] = ""
+        self.state["accounts"][username] = a
+        await self.save()
+        self._job(username, "login", "")
+
+        acct = ig.Account(username, secure.dec(a.get("pw_enc")) or "", None, self.proxy_for(a),
+                          self.code_cb_for(username))
+        try:
+            new_settings = await asyncio.to_thread(acct.login, sessionid=sessionid)
+        except ig.IGError as e:
+            msg = f"Session ID login failed ({str(e)[:120]})."
+            a["status"] = "login_failed"
+            a["last_error"] = msg
+            self._job(username, "failed", msg)
+            await self.save()
+            await self.notify(f"@{username}: {msg}")
+            return False
+
+        a["session_enc"] = secure.enc(new_settings)
+        await self.save()
+        return await self._login_and_link(username)
