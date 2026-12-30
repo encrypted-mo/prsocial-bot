@@ -465,6 +465,8 @@ function openAdd() {
   <div class="field"><label>Password</label><input class="input" id="ap" type="password" autocomplete="off" placeholder="••••••••"></div>
   <details class="field"><summary class="muted small">Advanced: proxy</summary><input class="input" id="ax" style="margin-top:8px" autocomplete="off" placeholder="http://user:pass@host:port (optional)"></details>
   <button class="btn primary" style="margin-top:18px" id="abtn" onclick="submitAdd(this)">Log in & link</button>
+  <div class="field"><label>Or use a session ID (no password needed)</label><input class="input" id="asid" type="password" autocapitalize="off" autocomplete="off" placeholder="Paste sessionid"></div>
+  <button class="btn ghost" style="margin-top:12px" onclick="submitSession(this)">Connect with session ID</button>
   <div class="muted small" style="margin-top:10px">If Instagram sends a code, you'll enter it here or in the chat.</div>`);
   setTimeout(() => $('#au') && $('#au').focus(), 350);
 }
@@ -472,6 +474,12 @@ async function submitAdd(btn) {
   const u = $('#au').value.trim().replace(/^@/, '').toLowerCase(), p = $('#ap').value, x = ($('#ax') || {}).value || '';
   if (!u || !p) return toast('Enter username and password');
   await busy(btn, async () => { const r = await api('accounts/add', {username: u, password: p, proxy: x}); if (!r.ok) return toast(r.error, 4000); openProgress(r.username); await load(); });
+}
+async function submitSession(btn) {
+  const u = $('#au').value.trim().replace(/^@/, '').toLowerCase(), sid = $('#asid').value.trim(), x = ($('#ax') || {}).value || '';
+  if (!u || !sid) return toast('Enter username and session ID');
+  $('#asid').value = '';
+  await busy(btn, async () => { const r = await api('accounts/session', {username: u, sessionid: sid, proxy: x}); if (!r.ok) return toast(r.error, 4000); openProgress(r.username); await load(); });
 }
 function openProgress(u) { addFor = u; openSheet(`<h2>@${esc(u)}</h2><div class="muted small">Hang tight — this can take up to a minute.</div><div id="aprog" class="steps"></div><div id="acode"></div><div id="adone"></div>`); renderAddProgress(); clearInterval(pollT); pollT = setInterval(() => { if (!addFor) return clearInterval(pollT); load(); }, 2500); }
 function renderAddProgress() {
