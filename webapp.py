@@ -54,9 +54,9 @@ class MiniApp:
         app.router.add_get("/app", self.page)
         app.router.add_get("/app/", self.page)
         app.router.add_get("/static/{name}", self.static)
-        for name in ("dash", "status", "accounts/add", "accounts/code", "accounts/remove", "accounts/relogin",
-                     "accounts/link", "accounts/toggle", "accounts/pause", "accounts/resume", "worker", "settings", "apikey/save", "apikey/test",
-                     "apikey/reset", "services"):
+        for name in ("dash", "status", "accounts/add", "accounts/session", "accounts/code", "accounts/remove",
+                     "accounts/relogin", "accounts/link", "accounts/toggle", "accounts/pause", "accounts/resume",
+                     "worker", "settings", "apikey/save", "apikey/test", "apikey/reset", "services"):
             app.router.add_post(f"/api/{name}", self.handler(name))
 
     async def page(self, _req):
@@ -118,6 +118,20 @@ class MiniApp:
                 return {"ok": False, "error": "This account is already being added."}
             c.jobs[u] = {"stage": "login", "error": "", "started": ""}
             self.create_task(c.add_account(u, pw, (b.get("proxy") or "").strip() or None))
+            return {"ok": True, "username": u}
+        if name == "accounts/session":
+            u = str(b.get("username", "")).strip().lstrip("@").lower()
+            sid = str(b.get("sessionid", "")).strip().strip('"')
+            if not u or not sid:
+                return {"ok": False, "error": "Username and session ID are needed."}
+            if len(u) > 30 or any(ch not in "abcdefghijklmnopqrstuvwxyz0123456789._" for ch in u):
+                return {"ok": False, "error": "That isn't a valid Instagram username."}
+            if len(sid) < 30 or len(sid) > 500:
+                return {"ok": False, "error": "That doesn't look like a session ID."}
+            if c.jobs.get(u, {}).get("stage") in ("login", "code", "verifying", "profile", "linking"):
+                return {"ok": False, "error": "This account is already being added."}
+            c.jobs[u] = {"stage": "login", "error": "", "started": ""}
+            self.create_task(c.add_account_session(u, sid, (b.get("proxy") or "").strip() or None))
             return {"ok": True, "username": u}
         if name == "accounts/code":
             who = c.submit_code(str(b.get("username", "")).lower() or None, str(b.get("code", "")))
