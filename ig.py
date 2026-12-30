@@ -21,7 +21,7 @@ except Exception:  # pragma: no cover - lets tests import without instagrapi
     Client = None
     E = None
 
-# Saved sessions without this marker were made before the login fix and are discarded once.
+# Marks saved sessions made by this version of the login code.
 SESSION_MARK = "prs_login_v"
 SESSION_VERSION = 3
 
@@ -120,7 +120,7 @@ class Account:
 
     def __init__(self, username: str, password: str, settings: dict | None, proxy: str | None, code_cb):
         self.username = username.lower().lstrip("@")
-        self.password = password
+        self.password = password or ""
         self.proxy = proxy or None
         self.code_cb = code_cb
         self.lock = threading.Lock()
@@ -140,23 +140,25 @@ class Account:
         cl.challenge_code_handler = challenge_code
         cl.change_password_handler = change_password
 
-    def login(self, force_fresh: bool = False) -> dict:
-        """Log in (reusing the saved session when possible). Returns new settings to persist."""
-        with self.lock:
-            saved = self._settings
-            if force_fresh or not saved or saved.get(SESSION_MARK) != SESSION_VERSION:
-                settings = None
-            else:
-                settings = saved
-            cl = _make_client(settings, self.proxy)
-            self._handlers(cl)
+    def _new_client(self, settings: dict | None):
+        cl = _make_client(settings, self.proxy)
+        self._handlers(cl)
+        return cl
 
+    def login(self, force_fresh: bool = False, sessionid: str | None = None) -> dict:
+        """Log in with a given session ID, the saved session, or the password. Returns settings to persist."""
+        sessionid = (sessionid or "").strip().strip('"')
+        with self.lock:
             try:
-                self._fresh_login(cl)
+                if sessionid:
+                    cl = self._session_login(sessionid)
+                else:
+                    cl = self._restore(force_fresh) or self._fresh_login()
             except IGError:
                 raise
             except Exception as e:  # noqa: BLE001
-                log.exception("Instagram login failed")
+                # Class name only, so a session ID can never end up in the logs.
+                log.warning("Instagram login failed: %s", e.__class__.__name__)
                 raise classify(e) from e
 
             self.cl = cl
@@ -165,13 +167,40 @@ class Account:
             self._settings[SESSION_MARK] = SESSION_VERSION
             return self._settings
 
-    def _fresh_login(self, cl):
-        key = "IG_SESSIONID_" + self.username.upper().replace(".", "_")
-        sessionid = os.environ.get(key, "").strip()
-        if sessionid:
-            cl.login_by_sessionid(sessionid)
-            return
+    def _session_login(self, sessionid: str):
+        cl = self._new_client(None)
+        cl.login_by_sessionid(sessionid)
+        found = cl.account_info().username.lower()
+        if found != self.username:
+            raise IGError("auth", f"that session ID belongs to @{found}")
+        return cl
 
+    def _restore(self, force_fresh: bool):
+        """Reuse the saved session without a password. Returns None if there is nothing usable."""
+        saved = self._settings
+        if not saved or saved.get(SESSION_MARK) != SESSION_VERSION:
+            return None
+        if force_fresh and self.password:
+            return None
+        cl = self._new_client(saved)
+        try:
+            cl.account_info()
+        except Exception as e:  # noqa: BLE001
+            if classify(e).kind == "login_required":
+                return None
+            raise
+        return cl
+
+    def _fresh_login(self):
+        key = "IG_SESSIONID_" + self.username.upper().replace(".", "_")
+        env_sessionid = os.environ.get(key, "").strip()
+        if env_sessionid:
+            return self._session_login(env_sessionid)
+
+        if not self.password:
+            raise IGError("login_required", "session expired, send a new session ID")
+
+        cl = self._new_client(None)
         try:
             cl.login(self.username, self.password)
         except Exception as e:  # noqa: BLE001
@@ -182,6 +211,7 @@ class Account:
                 cl.login(self.username, self.password, verification_code=code.strip())
             else:
                 raise
+        return cl
 
     def settings(self) -> dict | None:
         return self._settings
